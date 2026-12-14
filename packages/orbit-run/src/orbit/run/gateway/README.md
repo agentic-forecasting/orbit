@@ -142,3 +142,14 @@ inline, such as a base64 image. A model that searches by itself, such as
   ends it: Google's Go SDK cuts a stream at each blank line and rejects a part that does not
   begin with `data:`. The stream without them is what is recorded, counted and replayed to
   a retry.
+
+## Extra body
+
+`[gateway] extra_body` is JSON the Gateway merges into the body of every call it forwards
+to the run's own upstream: a key the call lacks is added, an object is merged key by key,
+and any other value replaces the call's. A Judge's calls and a subscription's are sent as
+they are, and `model` and `stream` stay the Gateway's. Its use is an aggregator's routing:
+through OpenRouter, `extra_body = { provider = { order = ["deepinfra/fp8"],
+allow_fallbacks = false } }` pins every call to one provider, so a run does not move between
+providers that serve the same model with other weights, precision or limits. The trace
+records the client's request; the run configuration, in the RunLock, records the setting.

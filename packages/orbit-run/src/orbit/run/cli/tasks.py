@@ -1523,7 +1523,11 @@ async def _services(
                 key_var=settings.gateway.api_key_env,
             )
             services.gateway = Gateway(
-                api_key=api_key, upstream=upstream, dialect=settings.gateway.dialect, host=host
+                api_key=api_key,
+                upstream=upstream,
+                dialect=settings.gateway.dialect,
+                host=host,
+                extra_body=settings.gateway.extra_body,
             )
         services.gateway_url = await services.gateway.start()
         services.limits = Limits(
