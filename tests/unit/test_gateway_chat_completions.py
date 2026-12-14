@@ -243,3 +243,52 @@ def test_a_quota_and_an_in_band_error_are_named() -> None:
     ]
     assert stream_error(events) == {"error": {"message": "overloaded"}}
     assert stream_error([b"data: [DONE]\n\n"]) is None
+
+
+async def test_extra_body_reaches_the_runs_upstream_merged(tmp_path: Path) -> None:
+    """OpenRouter's provider pin goes with every call; the agent's own fields stay."""
+    upstream = ChatUpstream()
+    await upstream.start()
+    recording = EpisodeRecording(tmp_path)
+    pin = {"provider": {"order": ["deepinfra/fp8"], "allow_fallbacks": False}}
+    gateway = Gateway(
+        api_key="real-key",
+        upstream=upstream.url,
+        dialect="openai-chat-completions",
+        host="127.0.0.1",
+        extra_body=pin | {"reasoning": {"effort": "high"}},
+    )
+    await gateway.start()
+    session = gateway.open_session(
+        GatewaySession(episode_id="episode", model="m", limits=Limits()), recording.transport
+    )
+    try:
+        async with (
+            ClientSession() as client,
+            client.post(
+                f"{gateway.base_url}/v1/chat/completions",
+                json={
+                    "model": "m",
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "reasoning": {"exclude": True},
+                },
+                headers={"authorization": f"Bearer {session.token}"},
+            ) as response,
+        ):
+            assert response.status == 200
+    finally:
+        await gateway.stop()
+        await upstream.stop()
+
+    assert upstream.payload["provider"] == pin["provider"]
+    assert upstream.payload["reasoning"] == {"exclude": True, "effort": "high"}
+    assert upstream.payload["messages"] == [{"role": "user", "content": "hello"}]
+
+
+def test_extra_body_may_not_take_the_gateways_fields() -> None:
+    from orbit.core.config import GatewayConfig
+
+    assert GatewayConfig(extra_body={"provider": {"order": ["xai"]}}).extra_body
+    for owned in ({"model": "x"}, {"stream": True}):
+        with pytest.raises(ValueError, match="model or stream"):
+            GatewayConfig(extra_body=owned)

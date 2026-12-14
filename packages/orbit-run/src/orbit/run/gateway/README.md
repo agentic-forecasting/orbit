@@ -164,3 +164,14 @@ forwarded without the tool so that the trace shows it.
   counts as cache reads, and `thoughtsTokenCount` counts as output. `responseId` is
   recorded as the provider response ID. The replay digest covers the upstream path, so one
   body sent both streamed and unstreamed is never replayed as the other.
+
+## Extra body
+
+`[gateway] extra_body` is JSON the Gateway merges into the body of every call it forwards
+to the run's own upstream: a key the call lacks is added, an object is merged key by key,
+and any other value replaces the call's. A Judge's calls and a subscription's are sent as
+they are, and `model` and `stream` stay the Gateway's. Its use is an aggregator's routing:
+through OpenRouter, `extra_body = { provider = { order = ["deepinfra/fp8"],
+allow_fallbacks = false } }` pins every call to one provider, so a run does not move between
+providers that serve the same model with other weights, precision or limits. The trace
+records the client's request; the run configuration, in the RunLock, records the setting.

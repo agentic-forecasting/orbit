@@ -16,6 +16,7 @@ is a boolean.
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from copy import deepcopy
@@ -236,6 +237,29 @@ class GatewayConfig(BaseModel):
             "variable name is not."
         ),
     )
+    extra_body: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "JSON merged into the body of every call the Gateway forwards to the run's own "
+            "upstream, not a Judge's or a subscription's: a key the body lacks is added, an "
+            "object is merged key by key, and any other value replaces the body's. For an "
+            "aggregator's routing, such as OpenRouter's provider = {order = [...], "
+            "allow_fallbacks = false}, which pins every call to one provider."
+        ),
+    )
+
+    # --- validation ---
+
+    @field_validator("extra_body")
+    @classmethod
+    def _json_object(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            json.dumps(value, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"extra_body must be JSON: {exc}") from exc
+        if {"model", "stream"} & value.keys():
+            raise ValueError("extra_body may not set model or stream, which the Gateway owns")
+        return value
 
 
 class _JudgeConfig(BaseModel):

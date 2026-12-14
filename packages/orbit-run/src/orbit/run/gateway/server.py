@@ -124,6 +124,7 @@ class Gateway:
         port: int = 0,
         sse_keepalive_sec: float | None = SSE_KEEPALIVE_SEC,
         outage_retry_sec: float = OUTAGE_RETRY_SEC,
+        extra_body: Mapping[str, Any] | None = None,
     ) -> None:
         if subscription is not None:
             upstream = subscription.upstream
@@ -140,6 +141,8 @@ class Gateway:
         self.port = port
         self.sse_keepalive_sec = sse_keepalive_sec
         self.outage_retry_sec = outage_retry_sec
+        #: Merged into every call to the run's own upstream (GatewayConfig.extra_body).
+        self.extra_body = dict(extra_body or {})
         self.sessions = SessionRegistry()
         self._traces: dict[str, EventSink] = {}
         self._app = self._build_app()
@@ -820,6 +823,8 @@ class Gateway:
                 json=payload,
                 headers=self._own_headers(request, session.upstream),
             )
+        if self.subscription is None:
+            payload = _merged(payload, self.extra_body)
         return await self._client.post(
             f"{self.upstream}{path or self.upstream_path or REQUEST_PATHS[self.dialect]}",
             json=payload,
@@ -1032,6 +1037,20 @@ def _redacted(session: GatewaySession, data: bytes) -> bytes:
     text = data.decode("utf-8", errors="surrogateescape")
     redactor = Redactor(session.redacted, patterns=False)
     return redactor(text).encode("utf-8", errors="surrogateescape")
+
+
+def _merged(payload: dict[str, Any], extra: Mapping[str, Any]) -> dict[str, Any]:
+    """PAYLOAD with EXTRA merged in: a key it lacks is added, an object merged key by key, and
+    any other value replaced. The call as sent; the recorded request stays the client's."""
+    if not extra:
+        return payload
+    merged = dict(payload)
+    for key, value in extra.items():
+        if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+            merged[key] = _merged(dict(merged[key]), value)
+        else:
+            merged[key] = value
+    return merged
 
 
 async def _without_comments(
