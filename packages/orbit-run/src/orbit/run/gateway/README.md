@@ -135,3 +135,10 @@ inline, such as a base64 image. A model that searches by itself, such as
   and files would store state with Google, `embedContent` would run another model, and the
   `models` listing would name models the run cannot use.
 - The body's `model` field is dropped, since the path names the model.
+- A Gemini stream carries no SSE comment line. Antigravity CLI rejects one as an invalid
+  chunk and fails the turn without retrying, so the Gateway sends no keep-alive and drops
+  the comment lines a provider sends, such as the `: OPENROUTER PROCESSING` that OpenRouter
+  writes while the model thinks. An event of comments alone goes with the blank line that
+  ends it: Google's Go SDK cuts a stream at each blank line and rejects a part that does not
+  begin with `data:`. The stream without them is what is recorded, counted and replayed to
+  a retry.

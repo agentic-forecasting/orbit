@@ -19,7 +19,7 @@ from orbit.run.gateway.gemini import (
     stream_error,
     usage_from_stream,
 )
-from orbit.run.gateway.server import Gateway
+from orbit.run.gateway.server import Gateway, _without_comments
 from orbit.run.gateway.session import CallUsage, GatewaySession, Limits
 from orbit.run.recording import EpisodeRecording
 from orbit.run.secrets import provider_credentials
@@ -55,6 +55,8 @@ class GeminiUpstream:
         self.candidates_tokens = 7
         self.stream_gap = 0.0
         self.streamed = b""
+        #: Written before each event, as OpenRouter writes ``: OPENROUTER PROCESSING``.
+        self.comment = b""
         self.runner: web.AppRunner | None = None
         self.url = ""
 
@@ -117,9 +119,9 @@ class GeminiUpstream:
         }
         chunks = [f"data: {json.dumps(event)}\r\n\r\n".encode() for event in (thought, final)]
         self.streamed = b"".join(chunks)
-        await response.write(chunks[0])
+        await response.write(self.comment + chunks[0])
         await asyncio.sleep(self.stream_gap)
-        await response.write(chunks[1])
+        await response.write(self.comment + chunks[1])
         await response.write_eof()
         return response
 
@@ -386,6 +388,23 @@ class TestStreaming:
         (record,) = records(trace)
         assert record["disposition"] == "forwarded"
 
+    async def test_a_providers_comments_reach_neither_the_client_nor_a_replay(self, stack) -> None:
+        """OpenRouter writes ``: OPENROUTER PROCESSING`` while the model thinks. agy fails the
+        turn on it, and again on each retry if the cached copy that answers it still has it."""
+        gateway, upstream, session, trace = stack
+        upstream.comment = b": OPENROUTER PROCESSING\n\n"
+
+        reply = await send(gateway, STREAM, BODY, token=session.token)
+        retry = await send(gateway, STREAM, BODY, token=session.token)
+
+        assert reply.status == retry.status == 200
+        assert reply.body == retry.body == upstream.streamed
+        assert len(upstream.seen) == 1, "the identical retry was served from the cache"
+        (record,) = records(trace)
+        assert record["disposition"] == "forwarded"
+        assert (record["input_tokens"], record["output_tokens"]) == (120, 7 + 5)
+        assert record["response_digest"] == f"sha256:{GatewaySession.digest(reply.body)}"
+
     async def test_tool_round_trips_are_forwarded_unchanged(self, stack) -> None:
         gateway, upstream, session, _ = stack
         body = {
@@ -420,6 +439,54 @@ class TestStreaming:
 
         assert (await send(gateway, STREAM, body, token=session.token)).status == 200
         assert upstream.seen[0].body == body
+
+
+OPENROUTER_PROCESSING = b": OPENROUTER PROCESSING\n\n"
+
+
+def sdk_parts(stream: bytes) -> list[bytes]:
+    """The parts Google's Go SDK reads a stream as, cutting it at each blank line, LF or
+    CRLF, as go-genai's ``scan`` does. agy fails the turn on a part not led by ``data:``."""
+    parts = []
+    while stream:
+        if (end := stream.find(b"\n\n")) >= 0:
+            part, stream = stream[:end], stream[end + 2 :]
+        elif (end := stream.find(b"\r\n\r\n")) >= 0:
+            part, stream = stream[:end], stream[end + 4 :]
+        else:
+            part, stream = stream, b""
+        if part := part.removesuffix(b"\r"):
+            parts.append(part)
+    return parts
+
+
+async def without_comments(chunks: list[bytes]) -> bytes:
+    async def upstream():
+        for chunk in chunks:
+            yield chunk
+
+    return b"".join([chunk async for chunk in _without_comments(upstream()) if chunk])
+
+
+class TestComments:
+    async def test_a_comment_goes_with_its_blank_line_wherever_the_stream_is_cut(self) -> None:
+        thought = b'data: {"candidates":[{"content":{"parts":[{"text":"a"}]}}]}\n\n'
+        done = b'data: {"candidates":[{"finishReason":"STOP"}]}\r\n\r\n'
+        stream = OPENROUTER_PROCESSING * 2 + thought + OPENROUTER_PROCESSING + done
+        assert not all(part.startswith(b"data:") for part in sdk_parts(stream))
+
+        cuts = [[stream[:cut], stream[cut:]] for cut in range(len(stream) + 1)]
+        for chunks in [*cuts, [bytes([byte]) for byte in stream]]:
+            kept = await without_comments(chunks)
+            assert kept == thought + done
+            assert all(part.startswith(b"data:") for part in sdk_parts(kept))
+
+    async def test_a_comment_line_inside_an_event_goes_and_the_event_stays(self) -> None:
+        assert await without_comments([b": a\r\ndata: {}\r\n: b\r\n\r\n"]) == b"data: {}\r\n\r\n"
+
+    async def test_an_unfinished_last_line_is_kept_unless_it_is_a_comment(self) -> None:
+        assert await without_comments([b"data: {}\n\n", b": OPENROUTER"]) == b"data: {}\n\n"
+        assert await without_comments([b"data: {}\n\n", b'data: {"a']) == b'data: {}\n\ndata: {"a'
 
 
 class TestAccounting:
