@@ -153,9 +153,13 @@ forwarded without the tool so that the trace shows it.
 - **Refusal status.** Refusals are 400 `FAILED_PRECONDITION`, with an `ErrorInfo` detail,
   not 429. Antigravity CLI 1.4.7 retried a 429 eight times over about 2.5 minutes but
   fails a 400 at once, and a Gateway refusal does not lift by waiting.
-- **No keep-alive.** Gemini streams get no SSE comment line. Antigravity CLI rejects one
-  as an invalid chunk and fails the turn without retrying, so the provider's bytes pass
-  through unchanged.
+- **No comments.** Gemini streams carry no SSE comment line. Antigravity CLI rejects one
+  as an invalid chunk and fails the turn without retrying, so the Gateway sends no
+  keep-alive and drops the comment lines a provider sends, such as the
+  `: OPENROUTER PROCESSING` that OpenRouter writes while the model thinks. An event of
+  comments alone goes with the blank line that ends it: Google's Go SDK cuts a stream at
+  each blank line and rejects a part that does not begin with `data:`. The stream without
+  them is what is recorded, counted and replayed to a retry.
 - **Accounting.** Usage comes from the last `usageMetadata`. `cachedContentTokenCount`
   counts as cache reads, and `thoughtsTokenCount` counts as output. `responseId` is
   recorded as the provider response ID. The replay digest covers the upstream path, so one

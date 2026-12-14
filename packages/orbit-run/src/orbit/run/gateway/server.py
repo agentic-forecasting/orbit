@@ -520,9 +520,14 @@ class Gateway:
             # The client went away, not the provider: its answer is still read and counted.
             downstream_open = False
         # Antigravity CLI rejects an SSE comment as an invalid chunk and fails the turn
-        # without retrying, so a Gemini stream carries the provider's bytes and nothing else.
-        keepalive = None if self._dialect_name(session) == "gemini" else self.sse_keepalive_sec
-        async for chunk in _iter_chunks(upstream, keepalive_sec=keepalive):
+        # without retrying, so a Gemini stream carries the provider's events and nothing
+        # else: no keep-alive of the Gateway's, and none of the comments a provider such as
+        # OpenRouter writes while the model thinks. A retry is replayed the same events.
+        if self._dialect_name(session) == "gemini":
+            incoming = _without_comments(_iter_chunks(upstream))
+        else:
+            incoming = _iter_chunks(upstream, keepalive_sec=self.sse_keepalive_sec)
+        async for chunk in incoming:
             if chunk is None:
                 # Upstream has gone quiet. The heartbeat goes to the connection only: the
                 # recorded body, the usage it is counted from and the bytes a coalesced
@@ -1027,6 +1032,45 @@ def _redacted(session: GatewaySession, data: bytes) -> bytes:
     text = data.decode("utf-8", errors="surrogateescape")
     redactor = Redactor(session.redacted, patterns=False)
     return redactor(text).encode("utf-8", errors="surrogateescape")
+
+
+async def _without_comments(
+    chunks: AsyncIterator[bytes | None],
+) -> AsyncIterator[bytes | None]:
+    """An event stream without its comment lines, wherever the network cut it into chunks.
+
+    An event of comments alone goes with the blank line that ends it. Google's Go SDK cuts a
+    stream at each blank line and rejects a part that does not begin with ``data:``, so a
+    blank line left behind would join the next event. A line is held back until it ends,
+    which is as far as a reader of events reads anyway.
+    """
+    pending = bytearray()
+    event: str | None = None  # what the open event holds: nothing yet, "comments" or "fields"
+    async for chunk in chunks:
+        if chunk is None:
+            yield None
+            continue
+        boundary = chunk.rfind(b"\n") + 1
+        pending.extend(chunk[:boundary] if boundary else chunk)
+        if not boundary:
+            continue
+        kept = bytearray()
+        for line in bytes(pending).split(b"\n")[:-1]:
+            content = line.removesuffix(b"\r")
+            if content.startswith(b":"):
+                event = event or "comments"
+            elif content:
+                event = "fields"
+                kept += line + b"\n"
+            else:
+                if event != "comments":
+                    kept += line + b"\n"
+                event = None
+        pending[:] = chunk[boundary:]
+        if kept:
+            yield bytes(kept)
+    if pending and not pending.startswith(b":"):
+        yield bytes(pending)
 
 
 async def _iter_chunks(
