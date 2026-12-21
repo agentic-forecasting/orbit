@@ -30,6 +30,9 @@ argument on Linux, 1 MiB for the whole command line and environment on macOS, an
 longer one fails at launch instead of being truncated. Kimi chooses the session ID
 and reports it in its final `session.resume_hint` line; a resume passes it to
 `--session`. A failed turn prints nothing on stdout and exits 1 with the cause on stderr.
+The CLI runs with stdin from `/dev/null`: Node sets an inherited stdin non-blocking and
+does not restore it when killed at its deadline, and on Docker that stdin is guestd's own
+request pipe, so the Sandbox lost its guest connection before verification.
 
 A session is `.kimi-orbit/sessions/<work directory bucket>/<session id>/`. The parser
 follows `agents/main/wire.jsonl` in native order. A subagent becomes an embedded

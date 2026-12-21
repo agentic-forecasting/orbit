@@ -218,6 +218,37 @@ async def test_the_prompt_file_reaches_the_cli_as_its_exact_bytes(tmp_path: Path
     assert argv[-1] == f"--prompt={prompt}"
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+async def test_the_cli_never_holds_the_callers_stdin(tmp_path: Path) -> None:
+    # Node leaves an inherited stdin non-blocking when killed; guestd's pipe must not be it.
+    prompt_path = tmp_path / "prompt.md"
+    prompt_path.write_text("Forecast.\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "kimi"
+    fake.write_text(
+        f"#!{sys.executable}\nimport os\n"
+        "print(os.path.samestat(os.fstat(0), os.stat('/dev/null')))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    command = await KimiCodeHarness().prepare_command(
+        str(prompt_path),
+        FakeSandbox(),  # type: ignore[arg-type]
+        session(),
+        native_session_id=None,
+    )
+    completed = subprocess.run(
+        ["sh", "-c", command.script],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        input="the caller's stdin",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert completed.stdout.strip() == "True"
+
+
 def stdout(reply: str) -> str:
     """One invocation's stdout: its reply, then the hint naming the session to resume."""
     events = [

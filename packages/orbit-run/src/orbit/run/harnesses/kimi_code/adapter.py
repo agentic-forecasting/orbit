@@ -177,7 +177,12 @@ class KimiCodeHarness(CliHarness):
             argv.extend(["--session", native_session_id])
         # Print mode takes the prompt only as an argument.
         read_prompt, prompt = prompt_argument(prompt_path)
-        script = f"unset {' '.join(_OVERRIDES)}; {read_prompt}{shlex.join(argv)} --prompt={prompt}"
+        # No stdin: Node sets an inherited stdin non-blocking, and a CLI killed at its deadline
+        # leaves it so, which on Docker is guestd's own request pipe.
+        script = (
+            f"unset {' '.join(_OVERRIDES)}; {read_prompt}{shlex.join(argv)} --prompt={prompt}"
+            " < /dev/null"
+        )
         env = {
             **await agent_env(sandbox, session.home),
             "KIMI_CODE_HOME": str(kimi_home),
